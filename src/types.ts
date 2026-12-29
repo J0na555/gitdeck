@@ -345,4 +345,12 @@ export interface PluginSettings {
 	detection: ProviderDetection;
 	/** Pin ranks, dirty history and summary freshness. See `MachineState`. */
 	state: MachineState;
+	/**
+	 * True once the first-run welcome modal has been dismissed in this vault.
+	 *
+	 * False by default so a fresh install sees the welcome once. Missing or non-boolean
+	 * values in `data.json` read as false, which is why `loadSettings` coerces it instead of
+	 * trusting whatever was stored.
+	 */
+	onboardingSeen: boolean;
 }

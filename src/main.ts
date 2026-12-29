@@ -44,6 +44,8 @@ import {
 	STATE_VERSION,
 } from "./machine-state";
 import { resolveProjectNote } from "./note-link";
+import { shouldShowWelcome } from "./onboarding";
+import { WelcomeModal } from "./onboarding-modal";
 import { PinQueue } from "./pin-queue";
 import { DEFAULT_WEIGHTS, scoreRepo, sanitizeWeights } from "./rank";
 import { StartupLog } from "./startup-log";
@@ -106,9 +108,33 @@ const DEFAULT_SETTINGS: PluginSettings = {
 	// nested default across every settings object is how a mutation of one user's state ends up
 	// as the factory default.
 	state: emptyMachineState(),
+	// False until the welcome modal is dismissed once in this vault. Existing installs see it
+	// once, because `loadSettings` coerces a missing flag to false.
+	onboardingSeen: false,
 };
 
+/**
+ * Obsidian's settings navigator, which is not part of the public typings.
+ *
+ * Both methods are optional because the internal object has changed across versions and a
+ * missing method has to fall back to the Notice instead of throwing.
+ */
+interface SettingsNavigator {
+	open?: () => void;
+	openTabById?: (id: string) => void;
+}
+
+type AppWithSettings = App & { setting?: SettingsNavigator };
+
 const RIBBON_TITLE = "Open Gitdeck";
+
+/**
+ * Fallback when the internal settings navigator is missing or changed shape.
+ *
+ * The sentence-case lint rule does not recognise Obsidian's capitalised Settings tab label,
+ * so the exact wording lives here rather than as a literal argument to Notice.
+ */
+const SETTINGS_FALLBACK_NOTICE = "Gitdeck: open Settings and select Gitdeck.";
 
 /**
  * Binaries found on the author's machine, listed as copyable examples. A literal list, not
@@ -184,6 +210,9 @@ export default class GitdeckPlugin extends Plugin {
 	/** True once the one ambiguous/unmapped migration notice has been shown. */
 	private keyMigrationWarned = false;
 
+	/** True once the welcome-save failure notice has been shown this session. */
+	private welcomeSaveWarned = false;
+
 	/** Weekly paths already reported as foreign, so a second refresh does not repeat the notice. */
 	private readonly foreignWeeklyReported = new Set<string>();
 
@@ -254,6 +283,19 @@ export default class GitdeckPlugin extends Plugin {
 
 		this.guard(log, "addSettingTab", () => {
 			this.addSettingTab(new GitdeckSettingTab(this.app, this));
+		});
+
+		this.guard(log, "scheduleWelcome", () => {
+			this.app.workspace.onLayoutReady(() => {
+				if (!shouldShowWelcome(this.settings)) return;
+				new WelcomeModal(
+					this.app,
+					() => this.openGitdeckSettings(),
+					() => {
+						void this.dismissWelcome();
+					},
+				).open();
+			});
 		});
 
 		log.finish();
@@ -533,6 +575,41 @@ export default class GitdeckPlugin extends Plugin {
 		if (!leaf) return;
 		await leaf.setViewState({ type: VIEW_TYPE_GITDECK, active: true });
 		await this.app.workspace.revealLeaf(leaf);
+	}
+
+	/**
+	 * Open Obsidian's settings on the Gitdeck tab, using the internal settings navigator.
+	 *
+	 * The navigator is not in the public typings, so both methods are checked before calling.
+	 * A missing API still gives the user a way forward: the Notice names the tab to select.
+	 * Nothing here scans, probes a provider, reads a note or touches the network.
+	 */
+	private openGitdeckSettings(): void {
+		const setting = (this.app as AppWithSettings).setting;
+		if (setting && typeof setting.open === "function" && typeof setting.openTabById === "function") {
+			setting.open();
+			setting.openTabById(this.manifest.id);
+			return;
+		}
+		new Notice(SETTINGS_FALLBACK_NOTICE);
+	}
+
+	/**
+	 * Mark the welcome modal seen and persist it.
+	 *
+	 * The flag is set in memory before the save so a failed write cannot show the modal again
+	 * this session. A failure gets one Notice per session and is not rethrown.
+	 */
+	private async dismissWelcome(): Promise<void> {
+		this.settings.onboardingSeen = true;
+		try {
+			await this.saveSettings();
+		} catch {
+			if (!this.welcomeSaveWarned) {
+				this.welcomeSaveWarned = true;
+				new Notice("Gitdeck: could not save the welcome state.");
+			}
+		}
 	}
 
 	getProjects(): Project[] {
@@ -963,6 +1040,9 @@ export default class GitdeckPlugin extends Plugin {
 		// found rather than being forced to current, because a load must not mark an unseeded
 		// upgrade as seeded.
 		this.settings.state = sanitizeMachineState(loaded?.state);
+
+		// Missing or non-boolean reads as not seen, so an existing install sees the welcome once.
+		this.settings.onboardingSeen = loaded?.onboardingSeen === true;
 	}
 
 	async saveSettings(): Promise<void> {

@@ -254,6 +254,7 @@ describe("buildPrompt", () => {
 		editorCommand: "",
 		detection: { checkedAt: 0, probes: [], selected: null },
 		state: emptyMachineState(),
+		onboardingSeen: false,
 	};
 
 	const context = {
